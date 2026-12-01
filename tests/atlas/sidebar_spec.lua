@@ -382,6 +382,68 @@ describe("atlas.sidebar", function()
       end))
       assert.are.equal("task a", under_cursor())
     end)
+
+    -- The line the cursor is on once `pred` holds for the sidebar's text.
+    local function cursor_line_when(pred)
+      assert.is_true(wait_for(function()
+        return pred(sidebar_text())
+      end))
+      local win = vim.fn.bufwinid(vim.fn.bufnr("atlas://sidebar"))
+      return vim.split(sidebar_text(), "\n")[vim.api.nvim_win_get_cursor(win)[1]]
+    end
+    local function put_cursor_on(text)
+      local lines = lines_when(text)
+      for i, l in ipairs(lines) do
+        if l:find(text, 1, true) then
+          vim.api.nvim_win_set_cursor(vim.fn.bufwinid(vim.fn.bufnr("atlas://sidebar")), { i, 0 })
+          return
+        end
+      end
+    end
+
+    it("the cursor goes to the repo, not to another session, when its session ends", function()
+      state.sessions = { session("a", "done", 5), session("b", "done", 60), session("z", "done", 90, "zeta") }
+      sidebar.toggle()
+      put_cursor_on("task a")
+      table.remove(state.sessions, 1)
+      assert.are.equal("▾ alpha", cursor_line_when(function(t)
+        return not t:find("task a", 1, true)
+      end))
+    end)
+
+    it("the cursor never lands on a session when its whole repo goes", function()
+      state.sessions = { session("a", "input", 5), session("z", "done", 60, "zeta"), session("y", "done", 90, "zeta") }
+      sidebar.toggle()
+      put_cursor_on("task a")
+      state.sessions = { state.sessions[2], state.sessions[3] }
+      assert.are.equal("▾ zeta", cursor_line_when(function(t)
+        return not t:find("task a", 1, true)
+      end))
+    end)
+
+    it("the cursor follows an idle worktree into its session, and back", function()
+      local R = "/tmp/atlas-sb/app"
+      for _, d in ipairs({ "", ".feat" }) do
+        vim.fn.mkdir(R .. d, "p")
+      end
+      data.repo_of = function(_, cb)
+        cb({ root = R, name = "app" })
+      end
+      state.worktrees[R] = { { path = R, branch = "main" }, { path = R .. ".feat", branch = "feat" } }
+      local main = { session_id = "m", state = "input", title = "task m", cwd = R, tmux_pane = "%1", since = os.time() }
+      local feat = { session_id = "f", state = "working", title = "task f", cwd = R .. ".feat", tmux_pane = "%2", since = os.time() }
+      state.sessions = { main }
+      sidebar.toggle()
+      put_cursor_on("app.feat")
+      state.sessions = { main, feat }
+      assert.truthy(cursor_line_when(function(t)
+        return t:find("task f", 1, true) ~= nil and not t:find("app.feat", 1, true)
+      end):find("task f", 1, true))
+      state.sessions = { main }
+      assert.truthy(cursor_line_when(function(t)
+        return t:find("app.feat", 1, true) ~= nil and not t:find("task f", 1, true)
+      end):find("app.feat", 1, true))
+    end)
   end)
 
   describe("the repo's other worktrees", function()

@@ -465,6 +465,7 @@ local function match_pr(prs, branch)
         state = pr.state,
         url = pr.url,
         is_draft = pr.isDraft,
+        head = pr.headRefOid, -- the PR's last commit
         review = pr.reviewDecision, -- APPROVED | CHANGES_REQUESTED | REVIEW_REQUIRED | ""
         checks = summarize_checks(pr.statusCheckRollup),
       }
@@ -530,7 +531,7 @@ function M.pr_status(paths, cb)
           return function(done)
             run_json({
               "gh", "pr", "list", "-R", repo, "--state", "all", "--json",
-              "number,state,url,headRefName,isDraft,reviewDecision,statusCheckRollup",
+              "number,state,url,headRefName,headRefOid,isDraft,reviewDecision,statusCheckRollup",
             }, function(prs)
               done({ repo = repo, prs = prs or {} })
             end)

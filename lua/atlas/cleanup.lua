@@ -4,8 +4,10 @@
 -- Deliberately conservative, because it deletes things:
 -- - only linked worktrees are candidates, never a repo's main checkout
 --   (sessions touch those too, e.g. ~/.dotfiles);
--- - only worktrees whose work provably landed are removed: PR merged, or
---   the branch is already contained in its target branch;
+-- - only worktrees whose work provably landed are removed: PR merged with
+--   all of the branch's commits in it, or the branch is already contained
+--   in its target branch;
+-- - a live session's own worktree only goes after its pane is closed;
 -- - anything with uncommitted/untracked changes, an open PR or unmerged
 --   commits is skipped and reported with the reason, never removed;
 -- - removal uses `git worktree remove` (no --force) and `git branch -d`
@@ -20,6 +22,27 @@ local M = {}
 local function git(dir, args)
   local r = require("atlas.perf").system(vim.list_extend({ "git", "-C", dir }, args), { text = true }):wait()
   return r.code == 0, vim.trim(r.stdout or ""), vim.trim(r.stderr or "")
+end
+
+-- Whether everything on `path`'s branch is part of merged `pr`. A merged
+-- PR alone doesn't say so: there may be commits made after the merge, or
+-- the branch name was used again. Returns ok, or false and why not.
+local function all_in_pr(path, pr)
+  if not pr.head or pr.head == "" then
+    return false, "can't tell if all commits are in it"
+  end
+  if git(path, { "cat-file", "-e", pr.head .. "^{commit}" }) then
+    if git(path, { "merge-base", "--is-ancestor", "HEAD", pr.head }) then
+      return true
+    end
+    return false, "has commits not in it"
+  end
+  -- The PR got commits we never fetched (GitHub's "Update branch"): fine
+  -- as long as everything here was pushed.
+  if git(path, { "merge-base", "--is-ancestor", "HEAD", "@{upstream}" }) then
+    return true
+  end
+  return false, "can't tell if all commits are in it"
 end
 
 --- Classifies one path. `pr` is its entry from data.pr_status, or nil.
@@ -63,10 +86,15 @@ function M.classify(path, pr)
     return item
   end
 
+  local not_in_pr
   if pr and pr.state == "MERGED" then
-    item.safe = true
-    item.reason = "PR #" .. pr.number .. " merged"
-    return item
+    local ok3, why = all_in_pr(path, pr)
+    if ok3 then
+      item.safe = true
+      item.reason = "PR #" .. pr.number .. " merged"
+      return item
+    end
+    not_in_pr = "PR #" .. pr.number .. " merged, but " .. why
   end
   if pr and pr.state == "OPEN" then
     item.reason = "PR #" .. pr.number .. " still open"
@@ -76,14 +104,14 @@ function M.classify(path, pr)
   local r = require("atlas.perf").system({ "git-review", "--base", path }, { text = true }):wait()
   local target = (r.stdout or ""):match("^%S+%s+(%S+)")
   if r.code ~= 0 or not target then
-    item.reason = "no target branch to compare with"
+    item.reason = not_in_pr or "no target branch to compare with"
     return item
   end
   if git(path, { "merge-base", "--is-ancestor", "HEAD", target }) then
     item.safe = true
     item.reason = "merged into " .. target
   else
-    item.reason = "has commits not in " .. target
+    item.reason = not_in_pr or ("has commits not in " .. target)
   end
   return item
 end
@@ -160,24 +188,32 @@ function M.run(paths, cb, opts)
   end
   with_prs(function(pr_by_path)
     local items, own = {}, nil
+    -- PR status is known by worktree root; a session can be in a subfolder.
+    local function pr_for(path)
+      if pr_by_path[path] or vim.fn.isdirectory(path) == 0 then
+        return pr_by_path[path]
+      end
+      local ok, top = git(path, { "rev-parse", "--show-toplevel" })
+      return ok and pr_by_path[top] or nil
+    end
     require("atlas.perf").measure("cleanup: classify worktrees", function()
       for _, p in ipairs(paths) do
-        items[#items + 1] = M.classify(p, pr_by_path[p])
+        items[#items + 1] = M.classify(p, pr_for(p))
       end
       if opts.own and opts.own.path then
-        own = M.classify(opts.own.path, pr_by_path[opts.own.path])
+        own = M.classify(opts.own.path, pr_for(opts.own.path))
         own.own = true
         own.pane = opts.own.pane
-        -- Never remove a worktree twice if it was also in `paths`.
-        local dup = false
-        for _, it in ipairs(items) do
-          if it.path == own.path then
-            dup = true
-          end
+        if own.safe and not require("atlas.deliver").is_pane_id(own.pane) then
+          own.safe = false
+          own.reason = "its session is running, with no tmux pane to close"
         end
-        if not dup then
-          items[#items + 1] = own
-        end
+        -- Listed once, as the session's own, also if it was in `paths`:
+        -- as a touched worktree it would go without closing the session.
+        items = vim.tbl_filter(function(it)
+          return it.path ~= own.path
+        end, items)
+        items[#items + 1] = own
       end
     end)
     local safe = vim.tbl_filter(function(it)

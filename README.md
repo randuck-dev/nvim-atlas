@@ -124,8 +124,10 @@ session.
 
 Cleanup also offers the session's own worktree (e.g. one made with
 `n`); confirming closes that session's tmux pane first. It only removes
-linked worktrees whose PR is merged or whose branch is already in its
-target, with no uncommitted or untracked changes. It asks first, and
+linked worktrees whose PR is merged (and has all the branch's commits)
+or whose branch is already in its target, with no uncommitted or
+untracked changes. A session without a tmux pane keeps its own worktree,
+as there's nothing atlas can close. It asks first, and
 uses `git worktree remove` / `git branch -d` (never force). Remote
 branches are left alone. If the session's own worktree isn't finished,
 `X` offers to close the session and keep the worktree instead.

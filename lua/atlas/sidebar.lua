@@ -654,13 +654,57 @@ local function row_id(row)
   if not row then
     return nil
   end
+  -- In the All tree, a row's session comes and goes; the row is its folder
+  -- or conversation.
+  local in_all = row.kind:sub(1, 3) == "all"
   return table.concat({
     row.kind,
-    row.session_id or row.pane or "",
+    not in_all and (row.session_id or row.pane) or "",
     row.path or "",
-    row.id or row.name or "",
+    row.id or "",
     (row.is_header or row.kind == "all_more") and row.group or "",
   }, "\0")
+end
+
+-- Whether `new` is what `old` turned into: a session started in an idle
+-- worktree, claude-status got to know a pane, a session ended and left its
+-- worktree. Never another session.
+local function became(old, new)
+  if old.kind == "idle" then
+    return (new.kind == "pane" and new.path == old.path) or (new.kind == "session" and new.own == old.path)
+  elseif old.kind == "pane" then
+    return (new.kind == "session" and new.pane == old.pane) or (new.kind == "idle" and new.path == old.path)
+  elseif old.kind == "session" then
+    return (new.kind == "pane" and new.pane == old.pane)
+      or (new.kind == "idle" and old.own ~= nil and new.path == old.own)
+  end
+  return false
+end
+
+-- The line for a cursor that was on row `old`, at `line`, now that `rows`
+-- (`count` lines) are shown: the same row, else what it turned into, else
+-- its group's header, so a key never acts on another session.
+local function line_after(old, line, count)
+  local group_line, became_line
+  local id = row_id(old)
+  for l = 1, count do
+    local row = rows[l]
+    if row and old then
+      if row_id(row) == id then
+        return l
+      end
+      became_line = became_line or (became(old, row) and l) or nil
+      if row.is_header and (row.group == old.group or (not group_line and row.group == old.parent_group)) then
+        group_line = l
+      end
+    end
+  end
+  if became_line or group_line then
+    return became_line or group_line
+  end
+  line = math.max(1, math.min(line, count))
+  local row = rows[line]
+  return row and (row.kind == "session" or row.kind == "idle") and row.header or line
 end
 
 -- Matches the worktrees of the shown repos (extra.worktrees: root ->
@@ -941,6 +985,7 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
       cwd = session.cwd,
       gone = session.cwd ~= nil and session.cwd ~= "" and vim.fn.isdirectory(session.cwd) == 0,
       pane = session.tmux_pane,
+      own = own,
       group = group,
       header = header,
     }
@@ -1353,23 +1398,12 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
   local cursors = {}
   for _, win in ipairs(vim.fn.win_findbuf(b)) do
     local pos = vim.api.nvim_win_get_cursor(win)
-    cursors[#cursors + 1] = { win = win, col = pos[2], id = row_id(old_rows[pos[1]]) }
+    cursors[#cursors + 1] = { win = win, line = pos[1], col = pos[2], row = old_rows[pos[1]] }
   end
   vim.bo[b].modifiable = true
   vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
-  if #cursors > 0 then
-    local line_of = {}
-    for l = 1, #lines do
-      local id = row_id(rows[l])
-      if id and not line_of[id] then
-        line_of[id] = l
-      end
-    end
-    for _, c in ipairs(cursors) do
-      if c.id and line_of[c.id] then
-        pcall(vim.api.nvim_win_set_cursor, c.win, { line_of[c.id], c.col })
-      end
-    end
+  for _, c in ipairs(cursors) do
+    pcall(vim.api.nvim_win_set_cursor, c.win, { line_after(c.row, c.line, #lines), c.col })
   end
   draw_spinners()
   vim.api.nvim_buf_clear_namespace(b, ns, 0, -1)

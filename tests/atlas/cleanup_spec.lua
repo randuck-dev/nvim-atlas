@@ -87,8 +87,38 @@ describe("atlas.cleanup", function()
     it("treats a merged PR as safe even if the branch isn't an ancestor (squash merges)", function()
       local wt = worktree("feature-squashed")
       commit(wt, "g.txt", "x", "work that got squash-merged")
-      local item = cleanup.classify(wt, { state = "MERGED", number = 9 })
-      assert.is_true(item.safe)
+      local item = cleanup.classify(wt, { state = "MERGED", number = 9, head = git(wt, { "rev-parse", "HEAD" }) })
+      assert.is_true(item.safe, item.reason)
+    end)
+
+    it("a merged PR counts when the worktree is behind it, not with commits made after", function()
+      local wt = worktree("feature-after")
+      commit(wt, "g.txt", "x", "in the PR")
+      commit(wt, "g.txt", "y", "also in the PR")
+      local pr = { state = "MERGED", number = 9, head = git(wt, { "rev-parse", "HEAD" }) }
+      git(wt, { "reset", "-q", "--hard", "HEAD~1" })
+      assert.is_true(cleanup.classify(wt, pr).safe)
+
+      git(wt, { "reset", "-q", "--hard", pr.head })
+      commit(wt, "g.txt", "z", "after the merge")
+      local item = cleanup.classify(wt, pr)
+      assert.is_false(item.safe)
+      assert.truthy(item.reason:find("PR #9 merged, but has commits not in it", 1, true))
+    end)
+
+    it("a merged PR whose last commit isn't here counts only if everything was pushed", function()
+      local wt = worktree("feature-updated")
+      commit(wt, "g.txt", "x", "pushed")
+      local pr = { state = "MERGED", number = 9, head = ("1234567890"):rep(4) }
+      assert.is_false(cleanup.classify(wt, pr).safe, "nothing pushed")
+      assert.is_false(cleanup.classify(wt, { state = "MERGED", number = 9 }).safe, "unknown")
+
+      git(root .. "/main", { "init", "-q", "--bare", root .. "/origin.git" })
+      git(wt, { "remote", "add", "origin", root .. "/origin.git" })
+      git(wt, { "push", "-q", "-u", "origin", "feature-updated" })
+      assert.is_true(cleanup.classify(wt, pr).safe)
+      commit(wt, "g.txt", "y", "not pushed")
+      assert.is_false(cleanup.classify(wt, pr).safe)
     end)
 
     it("reports a path that no longer exists", function()
@@ -127,7 +157,7 @@ describe("atlas.cleanup", function()
       local wt = worktree("squashed")
       commit(wt, "g.txt", "x", "squashed work")
 
-      local ok, err = cleanup.remove(cleanup.classify(wt, { state = "MERGED", number = 3 }))
+      local ok, err = cleanup.remove(cleanup.classify(wt, { state = "MERGED", number = 3, head = git(wt, { "rev-parse", "HEAD" }) }))
       assert.is_false(ok)
       assert.truthy(err:find("branch -d failed", 1, true))
       assert.are.equal(0, vim.fn.isdirectory(wt))
@@ -323,6 +353,70 @@ describe("atlas.cleanup", function()
 
       assert.are.same({ "Close the session, keep its worktree", "Cancel" }, offered())
       assert.are.equal(1, vim.fn.isdirectory(wt))
+    end)
+
+    it("also when the session touched its own worktree: the pane closes first, and only with it", function()
+      local wt = worktree("own-touched")
+      local pane = pane_in(wt)
+      local prompt
+      vim.ui.select = function(choices, o, on_choice)
+        prompt = o.prompt
+        on_choice(choices[1])
+      end
+      local removed, closed
+      cleanup.run({ wt }, function(n, c)
+        removed, closed = n, c
+      end, { own = { path = wt, pane = pane } })
+
+      assert.truthy(prompt:find("closes the session", 1, true))
+      assert.are.equal(1, removed)
+      assert.is_true(closed)
+      assert.is_false(pane_alive(pane))
+    end)
+
+    it("keeps the worktree of a session without a pane, touched or not", function()
+      for _, touched in ipairs({ true, false }) do
+        local wt = worktree("own-paneless-" .. tostring(touched))
+        local offered = choose("Remove 1 worktree(s) and their local branches")
+        local removed
+        cleanup.run(touched and { wt } or {}, function(n)
+          removed = n
+        end, { own = { path = wt, pane = "" } })
+        assert.is_nil(offered())
+        assert.are.equal(0, removed)
+        assert.are.equal(1, vim.fn.isdirectory(wt))
+      end
+    end)
+
+    it("keeps the worktree when closing the session fails", function()
+      local wt = worktree("own-stuck")
+      local real_close = cleanup.close_pane
+      cleanup.close_pane = function()
+        return false, "stuck"
+      end
+      local removed
+      cleanup.run({ wt }, function(n)
+        removed = n
+      end, { own = { path = wt, pane = "%999999" } })
+      cleanup.close_pane = real_close
+      assert.are.equal(0, removed)
+      assert.are.equal(1, vim.fn.isdirectory(wt))
+    end)
+
+    it("finds the PR of a session in a subfolder of its worktree", function()
+      local wt = worktree("own-sub-pr")
+      vim.fn.mkdir(wt .. "/sub", "p")
+      commit(wt, "sub/g.txt", "x", "squash-merged")
+      local pane = pane_in(wt .. "/sub")
+      local pr = { number = 5, state = "MERGED", head = git(wt, { "rev-parse", "HEAD" }) }
+      local prompt
+      vim.ui.select = function(_, o, on_choice)
+        prompt = o.prompt
+        on_choice("Cancel")
+      end
+      cleanup.run({}, nil, { own = { path = wt .. "/sub", pane = pane }, prs = { [wt] = pr } })
+      assert.truthy(prompt:find("PR #5 merged", 1, true))
+      assert.truthy(prompt:find("remove own-sub-pr", 1, true))
     end)
 
     it("works from a subfolder of the worktree", function()
