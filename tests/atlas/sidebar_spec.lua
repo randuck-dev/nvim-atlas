@@ -373,6 +373,127 @@ describe("atlas.sidebar", function()
       assert.is_nil(line_of(lines, "◇ main"), "the recorded session's pane isn't listed again")
     end)
 
+    describe("a session's own worktree", function()
+      local unified = require("atlas.unified")
+      local sid, real_open, opened
+
+      before_each(function()
+        sid = "atlas-sb-own-" .. string.format("%d", vim.uv.hrtime())
+        real_open = unified.open
+        opened = nil
+        unified.open = function(path, session_id)
+          opened = { path, session_id }
+        end
+        vim.fn.mkdir(R .. ".feat/sub", "p")
+        state.sessions = { { session_id = sid, state = "done", title = "feat work", cwd = R .. ".feat", tmux_pane = "%1", since = os.time() } }
+        state.panes = {}
+        state.touched = {}
+      end)
+
+      after_each(function()
+        unified.open = real_open
+        vim.fn.delete(vim.fn.stdpath("state") .. "/nvim-atlas/annotations/" .. sid .. ".json")
+      end)
+
+      -- Waits until the repo's other worktrees and change checks are in.
+      local function shown(pred)
+        sidebar.toggle()
+        local ok = wait_for(function()
+          local t = sidebar_text()
+          return t and t:find("app.old", 1, true) ~= nil and (not pred or pred(t))
+        end)
+        local win = vim.fn.bufwinid(vim.fn.bufnr("atlas://sidebar"))
+        vim.api.nvim_set_current_win(win)
+        return ok, vim.split(sidebar_text(), "\n"), win
+      end
+      local function has_feat(t)
+        return t:find("app.feat", 1, true) ~= nil
+      end
+
+      it("shows under the session when it has changes, and ⏎ reviews it", function()
+        local ok, lines, win = shown(has_feat)
+        assert.is_true(ok)
+        assert.truthy(lines[2]:find("feat work", 1, true))
+        assert.truthy(lines[3]:find("^%s+app%.feat$"))
+        vim.api.nvim_win_set_cursor(win, { 3, 0 })
+        vim.api.nvim_feedkeys(vim.keycode("<CR>"), "x", false)
+        assert.are.same({ R .. ".feat", sid }, opened)
+      end)
+
+      it("is found from a subfolder, and listed once when it was touched too", function()
+        state.sessions[1].cwd = R .. ".feat/sub"
+        state.touched = { { session_id = sid, paths = { [R .. ".feat"] = 1, [R .. ".touched"] = 1 } } }
+        state.changed[R .. ".touched"] = true
+        local ok, lines = shown(has_feat)
+        assert.is_true(ok)
+        assert.truthy(lines[3]:find("app.feat", 1, true), "its own first")
+        assert.truthy(lines[4]:find("app.touched", 1, true))
+        local n = 0
+        for _, l in ipairs(lines) do
+          n = n + (l:find("app.feat", 1, true) and 1 or 0)
+        end
+        assert.are.equal(1, n)
+      end)
+
+      it("is hidden when there's nothing to review", function()
+        state.changed = {}
+        local ok = shown()
+        assert.is_true(ok)
+        vim.wait(400)
+        assert.is_false(has_feat(sidebar_text()))
+      end)
+
+      it("shows without changes when it has a PR, and o opens that", function()
+        state.changed = {}
+        data.pr_status = function(_, cb)
+          cb({ [R .. ".feat"] = { number = 7, state = "MERGED", url = "https://x/7", checks = "passing" } })
+        end
+        local ok, lines, win = shown(has_feat)
+        assert.is_true(ok)
+        assert.truthy(lines[3]:find("#7", 1, true))
+        local real_ui, url = vim.ui.open, nil
+        vim.ui.open = function(u)
+          url = u
+        end
+        vim.api.nvim_win_set_cursor(win, { 3, 0 })
+        vim.api.nvim_feedkeys("o", "x", false)
+        vim.ui.open = real_ui
+        assert.are.equal("https://x/7", url)
+      end)
+
+      it("shows without changes when it has notes", function()
+        state.changed = {}
+        annotate.record(sid, { worktree = R .. ".feat", file = "f", line_start = 1, line_end = 1, text = "x" })
+        local ok, lines = shown(has_feat)
+        assert.is_true(ok)
+        assert.truthy(lines[3]:find("[1 note]", 1, true))
+      end)
+
+      it("works in the main checkout too, whose changes are checked then", function()
+        state.sessions[1].cwd = R
+        state.changed = { [R] = true }
+        local ok, lines = shown(function(t)
+          return t:find("\n%s+app\n") ~= nil
+        end)
+        assert.is_true(ok)
+        assert.truthy(lines[3]:find("^%s+app$"))
+      end)
+
+      it("X still treats it as the session's own, not as a touched worktree", function()
+        local cleanup = require("atlas.cleanup")
+        local real_run, got = cleanup.run, nil
+        cleanup.run = function(paths, _, opts)
+          got = { paths = paths, own = opts.own }
+        end
+        local ok, _, win = shown(has_feat)
+        assert.is_true(ok)
+        vim.api.nvim_win_set_cursor(win, { 2, 0 })
+        vim.api.nvim_feedkeys("X", "x", false)
+        cleanup.run = real_run
+        assert.are.same({ paths = {}, own = { path = R .. ".feat", pane = "%1" } }, got)
+      end)
+    end)
+
     it("⏎ on an untracked pane opens its live view; the legend fits each row", function()
       local opened
       peek.open_pane = function(pane)

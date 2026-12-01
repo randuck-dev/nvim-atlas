@@ -1,14 +1,14 @@
 # nvim-atlas: behaviour spec
 
-What atlas does **today**, at `1d2625d` (main, 2026-12-01). Written from
-the code, not the README. This is the baseline for improving it: change a
-behaviour here and in the code together.
+What atlas does **today**. First written from the code (not the README) at
+`1d2625d`, 2026-12-01, and kept in step since: change a behaviour here and
+in the code together.
 
 - Every behaviour has an id (`SB-3`). Refer to ids in issues, commits, notes.
 - `[T]`: at least one test is named for this behaviour. Not marked: none found.
 - Section 13 lists where today's behaviour is wrong, limited or undocumented
-  (`GAP-n`). Sections 1-12 describe what *is*, with links to those gaps.
-- Baseline: `scripts/test.sh` passes, 194 tests in 14 files (Neovim 0.11.5,
+  (`GAP-n`; fixed ones are removed and their numbers not reused). Sections 1-12 describe what *is*, with links to those gaps.
+- `scripts/test.sh` passes, 202 tests in 14 files (Neovim 0.11.5,
   tmux 3.6a, macOS).
 
 ## 1. Purpose and scope
@@ -90,7 +90,7 @@ Top to bottom:
 ### 4.4 Worktree rows under a session
 
 - SB-30 One per touched worktree that exists and has changes or pending notes. [T]
-- SB-31 The session's own worktree is **not** listed. See GAP-1.
+- SB-31 The session's own worktree comes first, when it has changes, pending notes or a PR. [T] That includes the main checkout, if the session is in it. [T] Listed once if it was touched too. [T]
 - SB-32 "Has changes": uncommitted or untracked files, or commits not in its target. In a new repo, any commit counts. [T]
 - SB-33 `<PR icon> <folder name>  #<PR> <CI>  [n notes]`. Without a PR the icon slot is blank so names align. [T]
 
@@ -176,7 +176,7 @@ Any row: `S` new section, `r` refresh, `?` help, `q` close, `←→hl` fold.
 - NT-3 A selection across files keeps only the first file's lines.
 - NT-4 Shown as diagnostics in atlas's own namespace, below the line. [T] LSP diagnostics look the same as before. [T]
 - NT-5 Stored per session; for an idle worktree, under an id derived from its path.
-- NT-6 `s` pastes all of a session's notes, grouped by worktree, into its tmux pane as one message and presses Enter; then clears them. [T]
+- NT-6 `s` pastes all of a session's notes (its own worktree's too), grouped by worktree, into its tmux pane as one message and presses Enter; then clears them. [T]
 - NT-7 Bracketed paste, so line breaks don't submit early. [T]
 - NT-8 `y` copies one worktree's notes to the clipboard and keeps them.
 - NT-9 Notes can't be edited, deleted or listed. Line numbers don't follow later edits. See GAP-13.
@@ -193,7 +193,7 @@ Any row: `S` new section, `r` refresh, `?` help, `q` close, `←→hl` fold.
 
 ## 10. Cleanup (`X`)
 
-- CL-1 On a session: its touched worktrees plus its own. On an idle worktree: that one. Always asks first, with a reason per worktree. [T]
+- CL-1 On a session: its touched worktrees plus its own, which counts as the session's own whether or not it has a row. [T] On an idle worktree: that one. Always asks first, with a reason per worktree. [T]
 - CL-2 Removable only if it's a linked worktree on a branch, clean, and its PR is merged or its branch is contained in its target. An open PR or commits not in the target keep it. [T]
 - CL-3 `git worktree remove` then `git branch -d`, never forced. [T] Remote branches are never touched. Ignored files go with the worktree.
 - CL-4 The session's own worktree is removed only after its pane is closed. [T]
@@ -225,7 +225,7 @@ Neovim instances: the last write wins.
 
 - RF-1 Polls while the sidebar is open in any tab [T], and stops when closed [T]. One local refresh at a time.
 - RF-2 Steps: sessions → touched → repos → render → worktrees and panes → changes and PRs, rendering again only for what changed.
-- RF-3 Worktrees of live sessions are checked for changes on every poll. Others when their index or HEAD changes [T], every `idle_check_ms`, or on `r`.
+- RF-3 Worktrees of live sessions (a main checkout only when a session is in it) are checked for changes on every poll. Others when their index or HEAD changes [T], every `idle_check_ms`, or on `r`.
 - RF-4 "Commits ahead" is cached until HEAD or the target moves. [T]
 - RF-5 Queued background processes are capped, with session state first. Actions you trigger (tmux, `n`, `X`, opening a diff) run directly and block.
 - RF-6 Everything runs with `GIT_OPTIONAL_LOCKS=0`, so it can't make Claude's git commands fail on `index.lock`. [T]
@@ -249,7 +249,6 @@ Confirmed **R**: reproduced by running it. **C**: read from the code only.
 
 | Id | | What happens | Consequence |
 |---|---|---|---|
-| GAP-1 | R | A session's own worktree has no row: `claude-status` leaves a session's own folder out of "touched", and a worktree with a session isn't idle | For a session started with `n`, its diff, PR and notes can't be reached from the sidebar while it runs |
 | GAP-2 | R | `setup({ pr_icons = … })` throws: `configure` uses `PR_ICON` before it's declared | Setup fails; the documented option can't be used |
 | GAP-3 | R | Unified review drops removed lines that start with `-- ` and added lines that start with `++ ` (they look like `---`/`+++` headers) | Removed Lua/SQL comments are missing, and later line numbers are off |
 | GAP-4 | R | Unified review doesn't recognise `diff.noprefix` output or quoted (e.g. non-ASCII) paths | Those files show without header or lines |
@@ -294,5 +293,5 @@ Confirmed **R**: reproduced by running it. **C**: read from the code only.
 
 Branch `worktree-shell` (`370c091`, unmerged): `t` opens a plain shell per
 worktree in the session view, and `X` closes it with the worktree. It
-branched before the last three commits on main and conflicts with them in
+branched before `1d2625d` and conflicts with main in
 `lua/atlas/peek.lua`.

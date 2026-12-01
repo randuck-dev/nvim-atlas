@@ -599,6 +599,33 @@ end
 
 local STATE_ORDER = { input = 1, done = 2, working = 3 }
 
+-- The worktree `cwd` is in, among `worktrees` (root -> list): the
+-- deepest one containing it, as worktrees can live inside the main
+-- checkout (e.g. .claude/worktrees/x). Returns its repo's root and its
+-- entry, or nil.
+local function owner_of(worktrees, cwd)
+  local root, best
+  for r, list in pairs(worktrees) do
+    for _, w in ipairs(list) do
+      local p = w.path
+      if (cwd == p or cwd:sub(1, #p + 1) == p .. "/") and (not best or #p > #best.path) then
+        root, best = r, w
+      end
+    end
+  end
+  return root, best
+end
+
+-- The worktree a session works in (its own folder's). claude-status
+-- leaves it out of "touched", which is only about other worktrees.
+local function own_worktree(session, extra)
+  if not extra or not session.cwd or session.cwd == "" then
+    return nil
+  end
+  local _, w = owner_of(extra.worktrees, session.cwd)
+  return w and vim.fn.isdirectory(w.path) == 1 and w.path or nil
+end
+
 -- Matches the worktrees of the shown repos (extra.worktrees: root ->
 -- list) to what's running in them. A worktree is "covered" when a
 -- recorded session works in it or touched it; otherwise, if Claude runs
@@ -611,24 +638,6 @@ local function correlate(sessions, touched, extra)
   if not extra then
     return result
   end
-  local all = {}
-  for root, list in pairs(extra.worktrees) do
-    for _, w in ipairs(list) do
-      all[#all + 1] = { root = root, w = w }
-    end
-  end
-  -- The deepest worktree containing `cwd` (worktrees can live inside
-  -- the main checkout, e.g. .claude/worktrees/x).
-  local function owner(cwd)
-    local best
-    for _, e in ipairs(all) do
-      local p = e.w.path
-      if (cwd == p or cwd:sub(1, #p + 1) == p .. "/") and (not best or #p > #best.w.path) then
-        best = e
-      end
-    end
-    return best
-  end
   local function bucket(root)
     result[root] = result[root] or { panes = {}, idle = {} }
     return result[root]
@@ -640,9 +649,9 @@ local function correlate(sessions, touched, extra)
     if s.tmux_pane and s.tmux_pane ~= "" then
       tracked_panes[s.tmux_pane] = true
     end
-    local o = s.cwd and owner(s.cwd)
-    if o then
-      covered[o.w.path] = true
+    local _, w = owner_of(extra.worktrees, s.cwd or "")
+    if w then
+      covered[w.path] = true
     end
   end
   for _, t in ipairs(touched) do
@@ -653,10 +662,12 @@ local function correlate(sessions, touched, extra)
     end
   end
   for _, p in ipairs(extra.panes) do
-    local o = not tracked_panes[p.pane] and owner(p.cwd)
-    if o then
-      covered[o.w.path] = true
-      table.insert(bucket(o.root).panes, { pane = p.pane, cwd = p.cwd, path = o.w.path, branch = o.w.branch })
+    if not tracked_panes[p.pane] then
+      local root, w = owner_of(extra.worktrees, p.cwd)
+      if w then
+        covered[w.path] = true
+        table.insert(bucket(root).panes, { pane = p.pane, cwd = p.cwd, path = w.path, branch = w.branch })
+      end
     end
   end
   for root, list in pairs(extra.worktrees) do
@@ -824,7 +835,7 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
   rows = {}
   spinners = {}
 
-  -- One session and its changed worktrees. Under a section, the repo
+  -- One session and its changed worktrees, its own first. Under a section, the repo
   -- name is shown after the title, since the header no longer says it.
   local function add_session(session, show_repo, group, header)
     local _, repo_name, root = repo_group(repos, session.cwd or "")
@@ -866,6 +877,18 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
       end
       table.sort(all_paths)
       table.sort(paths)
+    end
+    -- The worktree the session itself is in, first: also with a PR but
+    -- no changes left (merged), so you can see it's done. Not in
+    -- all_paths: cleanup treats it separately (it ends the session).
+    local own = own_worktree(session, extra)
+    if own then
+      paths = vim.tbl_filter(function(p)
+        return p ~= own
+      end, paths)
+      if (changed and changed[own]) or pr_by_path[own] or annotate.pending_for(session.session_id, own) > 0 then
+        table.insert(paths, 1, own)
+      end
     end
 
     lines[#lines + 1] = line
@@ -1382,13 +1405,20 @@ local function load_extra(sessions, cb)
 end
 
 -- Every worktree worth checking for changes and PRs: those sessions
--- touched, plus the repos' other worktrees (not main checkouts).
-local function review_paths(touched, extra)
+-- are in or touched, plus the repos' other worktrees (main checkouts
+-- only when a session is in one).
+local function review_paths(sessions, touched, extra)
   local paths, seen = {}, {}
   local function add(p)
     if not seen[p] and vim.fn.isdirectory(p) == 1 then
       seen[p] = true
       paths[#paths + 1] = p
+    end
+  end
+  for _, s in ipairs(sessions) do
+    local own = own_worktree(s, extra)
+    if own then
+      add(own)
     end
   end
   for _, t in ipairs(touched) do
@@ -1539,7 +1569,7 @@ function M.refresh(force)
             last.extra = extra
             render_last()
           end
-          local paths = perf.measure("worktree paths", review_paths, touched, extra)
+          local paths = perf.measure("worktree paths", review_paths, sessions, touched, extra)
           if not changes_in_flight then
             changes_in_flight = true
             local due = perf.measure("pick worktrees to check", due_for_check, paths, sessions, touched, force)

@@ -102,9 +102,10 @@ local function tmux_send(pane, text)
 end
 
 --- Sends all of `session_id`'s pending notes, across every worktree it
---- has pending notes on, into its tmux pane as one message (grouped by
---- worktree), and clears them on success. Re-fetches session/touched
---- data fresh rather than trusting whatever the sidebar last rendered.
+--- has pending notes on (its own as well as ones it touched), into its
+--- tmux pane as one message (grouped by worktree), and clears them on
+--- success. Re-fetches session data fresh rather than trusting whatever
+--- the sidebar last rendered.
 --- Calls `cb(ok)` when done.
 function M.send(session_id, cb)
   cb = cb or function() end
@@ -133,56 +134,48 @@ function M.send(session_id, cb)
       return
     end
 
-    data.touched(function(touched, terr)
-      if terr then
-        vim.notify("atlas: " .. terr, vim.log.levels.ERROR)
-        cb(false)
-        return
+    local paths, seen = {}, {}
+    for _, note in ipairs(annotate.load(session_id)) do
+      if note.worktree and not seen[note.worktree] then
+        seen[note.worktree] = true
+        paths[#paths + 1] = note.worktree
       end
+    end
+    table.sort(paths)
 
-      local entry
-      for _, t in ipairs(touched) do
-        if t.session_id == session_id then
-          entry = t
-        end
+    local blocks = {}
+    for _, path in ipairs(paths) do
+      local block = M.format_for_worktree(session_id, path, vim.fn.fnamemodify(path, ":t"))
+      if block then
+        blocks[#blocks + 1] = { path = path, text = block }
       end
-      local paths = entry and vim.tbl_keys(entry.paths) or {}
-      table.sort(paths)
+    end
 
-      local blocks = {}
-      for _, path in ipairs(paths) do
-        local block = M.format_for_worktree(session_id, path, vim.fn.fnamemodify(path, ":t"))
-        if block then
-          blocks[#blocks + 1] = { path = path, text = block }
-        end
-      end
+    if #blocks == 0 then
+      vim.notify("atlas: no pending notes to send", vim.log.levels.WARN)
+      cb(false)
+      return
+    end
 
-      if #blocks == 0 then
-        vim.notify("atlas: no pending notes to send", vim.log.levels.WARN)
-        cb(false)
-        return
-      end
+    local message = table.concat(
+      vim.tbl_map(function(b)
+        return b.text
+      end, blocks),
+      "\n\n"
+    )
 
-      local message = table.concat(
-        vim.tbl_map(function(b)
-          return b.text
-        end, blocks),
-        "\n\n"
-      )
+    local ok, send_err = tmux_send(session.tmux_pane, message)
+    if not ok then
+      vim.notify("atlas: failed to send: " .. send_err, vim.log.levels.ERROR)
+      cb(false)
+      return
+    end
 
-      local ok, send_err = tmux_send(session.tmux_pane, message)
-      if not ok then
-        vim.notify("atlas: failed to send: " .. send_err, vim.log.levels.ERROR)
-        cb(false)
-        return
-      end
-
-      for _, b in ipairs(blocks) do
-        annotate.clear_for(session_id, b.path)
-      end
-      vim.notify(string.format("atlas: sent notes for %d worktree(s)", #blocks), vim.log.levels.INFO)
-      cb(true)
-    end)
+    for _, b in ipairs(blocks) do
+      annotate.clear_for(session_id, b.path)
+    end
+    vim.notify(string.format("atlas: sent notes for %d worktree(s)", #blocks), vim.log.levels.INFO)
+    cb(true)
   end)
 end
 

@@ -164,6 +164,32 @@ describe("atlas.deliver.send (real tmux pane; claude-status discovery mocked)", 
     kill_pane(pane)
   end)
 
+  it("sends notes on the session's own worktree, which it hasn't 'touched'", function()
+    local pane = new_pane("atlas-test-send-own-" .. string.format("%d", vim.loop.hrtime()))
+    local sid = fresh_session_id()
+    annotate.record(sid, { worktree = "/tmp/repo-own", file = "own.lua", line_start = 3, line_end = 3, text = "own note" })
+    data.sessions = function(cb)
+      cb({ { session_id = sid, cwd = "/tmp/repo-own", tmux_pane = pane, state = "done" } }, nil)
+    end
+    data.touched = function(cb)
+      cb({}, nil)
+    end
+
+    local sent_ok, done = nil, false
+    deliver.send(sid, function(ok)
+      sent_ok, done = ok, true
+    end)
+    vim.wait(5000, function()
+      return done
+    end, 20)
+
+    assert.is_true(sent_ok)
+    assert.are.equal(0, annotate.pending_for(sid, "/tmp/repo-own"))
+    vim.wait(300)
+    assert.truthy(capture(pane):find("own.lua:3", 1, true))
+    kill_pane(pane)
+  end)
+
   it("warns and does nothing when the session has no pending notes", function()
     local pane = new_pane("atlas-test-send-empty-" .. string.format("%d", vim.loop.hrtime()))
     local sid = fresh_session_id()

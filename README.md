@@ -13,8 +13,9 @@ standalone (non-Neovim) tool.
 
 `<leader>ae` (`:AtlasToggle`) opens the sidebar: a tree of repos, the
 live Claude Code sessions working in each, and the worktrees each
-session changed, with PR/CI status and pending notes. Worktrees a
-session only touched without changing are hidden. It refreshes itself
+session changed, with PR/CI status and pending notes. The worktree the
+session itself is in comes first (once it has changes, notes or a PR).
+Worktrees a session only touched without changing are hidden. It refreshes itself
 while open.
 
 In the sidebar, the top bar shows the keys for the row under the cursor;
