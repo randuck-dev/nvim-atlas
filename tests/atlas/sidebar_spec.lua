@@ -302,6 +302,88 @@ describe("atlas.sidebar", function()
     assert.is_true(beta_at < text:find("beta work", 1, true))
   end)
 
+  describe("order by time", function()
+    local function lines_when(text)
+      assert.is_true(wait_for(function()
+        local t = sidebar_text()
+        return t and t:find(text, 1, true) ~= nil
+      end))
+      return vim.split(sidebar_text(), "\n")
+    end
+    local function titles(lines)
+      local out = {}
+      for _, l in ipairs(lines) do
+        local t = l:match("(task %w+)")
+        if t then
+          out[#out + 1] = t
+        end
+      end
+      return out
+    end
+    local function session(id, st, age, repo)
+      return { session_id = id, state = st, title = "task " .. id, cwd = "/work/" .. (repo or "alpha"), since = os.time() - age }
+    end
+
+    before_each(function()
+      state.touched = {}
+    end)
+
+    it("newest first within each state", function()
+      state.sessions = {
+        session("w1", "working", 100), session("d1", "done", 9000), session("i1", "input", 5000),
+        session("d2", "done", 5), session("i2", "input", 60), session("w2", "working", 10),
+        session("d3", "done", 600),
+      }
+      sidebar.toggle()
+      assert.are.same(
+        { "task i2", "task i1", "task d2", "task d3", "task d1", "task w2", "task w1" },
+        titles(lines_when("task w1"))
+      )
+    end)
+
+    it("also inside a section", function()
+      local sections = require("atlas.sections")
+      state.sessions = { session("a", "done", 900), session("b", "done", 5) }
+      sections.assign("a", "deploy")
+      sections.assign("b", "deploy")
+      sidebar.toggle()
+      assert.are.same({ "task b", "task a" }, titles(lines_when("task a")))
+    end)
+
+    it("the repo where something just finished comes before ones finished earlier", function()
+      state.sessions = { session("a", "done", 900, "alpha"), session("z", "working", 60, "zeta") }
+      sidebar.toggle()
+      assert.are.same({ "task a", "task z" }, titles(lines_when("task z")))
+      -- zeta's session finishes: to the top, without pressing anything.
+      state.sessions[2] = session("z", "done", 0, "zeta")
+      assert.is_true(wait_for(function()
+        return vim.deep_equal({ "task z", "task a" }, titles(vim.split(sidebar_text(), "\n")))
+      end))
+    end)
+
+    it("the cursor stays on its session when rows move", function()
+      state.sessions = { session("a", "done", 900), session("b", "working", 60), session("c", "working", 90) }
+      sidebar.toggle()
+      local lines = lines_when("task c")
+      local win = vim.fn.bufwinid(vim.fn.bufnr("atlas://sidebar"))
+      local function under_cursor()
+        local l = vim.api.nvim_win_get_cursor(win)[1]
+        return vim.split(sidebar_text(), "\n")[l]:match("task %w+")
+      end
+      for i, l in ipairs(lines) do
+        if l:find("task a", 1, true) then
+          vim.api.nvim_win_set_cursor(win, { i, 0 })
+        end
+      end
+      assert.are.equal("task a", under_cursor())
+      state.sessions[3] = session("c", "done", 0)
+      assert.is_true(wait_for(function()
+        return vim.deep_equal({ "task c", "task a", "task b" }, titles(vim.split(sidebar_text(), "\n")))
+      end))
+      assert.are.equal("task a", under_cursor())
+    end)
+  end)
+
   describe("the repo's other worktrees", function()
     local R = "/tmp/atlas-sb/app"
     local peek = require("atlas.peek")

@@ -176,6 +176,7 @@ local function ensure_buf()
     return buf
   end
   setup_highlights()
+  rows = {} -- of an earlier buffer: a new one starts at the top
   buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].filetype = "AtlasSidebar"
   vim.bo[buf].buftype = "nofile"
@@ -626,6 +627,42 @@ local function own_worktree(session, extra)
   return w and vim.fn.isdirectory(w.path) == 1 and w.path or nil
 end
 
+local function rank(state)
+  return STATE_ORDER[state] or 9
+end
+
+-- When a session entered its current state (epoch), 0 if unknown.
+local function since_of(session)
+  return tonumber(session.since) or 0
+end
+
+-- Needing attention first, then finished, then working; within each, the
+-- one that got there last first, so a session that just finished is at
+-- the top of the finished ones.
+local function by_urgency(a, b)
+  if rank(a.state) ~= rank(b.state) then
+    return rank(a.state) < rank(b.state)
+  end
+  if since_of(a) ~= since_of(b) then
+    return since_of(a) > since_of(b)
+  end
+  return (a.session_id or "") < (b.session_id or "")
+end
+
+-- What a row stands for, the same across renders even when it moves.
+local function row_id(row)
+  if not row then
+    return nil
+  end
+  return table.concat({
+    row.kind,
+    row.session_id or row.pane or "",
+    row.path or "",
+    row.id or row.name or "",
+    (row.is_header or row.kind == "all_more") and row.group or "",
+  }, "\0")
+end
+
 -- Matches the worktrees of the shown repos (extra.worktrees: root ->
 -- list) to what's running in them. A worktree is "covered" when a
 -- recorded session works in it or touched it; otherwise, if Claude runs
@@ -761,9 +798,7 @@ local function all_view(hist, sessions, panes)
   for _, vr in ipairs(view) do
     table.sort(vr.worktrees, order)
     for _, vw in ipairs(vr.worktrees) do
-      table.sort(vw.sessions, function(x, y)
-        return (STATE_ORDER[x.state] or 9) < (STATE_ORDER[y.state] or 9)
-      end)
+      table.sort(vw.sessions, by_urgency)
     end
   end
   table.sort(view, order)
@@ -775,13 +810,6 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
   local by_session = {}
   for _, t in ipairs(touched) do
     by_session[t.session_id] = t
-  end
-  local function rank(state)
-    return STATE_ORDER[state] or 9
-  end
-  -- needing attention first, then finished, then working
-  local function by_state(a, b)
-    return rank(a.state) < rank(b.state)
   end
 
   -- Sessions the user moved into a section go there; the rest are
@@ -807,7 +835,7 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
     end
   end
   for _, list in pairs(in_section) do
-    table.sort(list, by_state)
+    table.sort(list, by_urgency)
   end
   -- Repos whose sessions all moved into sections still show their
   -- other worktrees under the repo.
@@ -819,19 +847,29 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
     end
   end
   for _, g in pairs(groups) do
-    table.sort(g.sessions, by_state)
+    table.sort(g.sessions, by_urgency)
     g.rank = g.sessions[1] and rank(g.sessions[1].state) or 9
+    g.since = g.sessions[1] and since_of(g.sessions[1]) or 0
   end
-  -- Repos with something needing you first, then by name.
+  -- Repos in the order of their first session (see by_urgency), then by
+  -- name.
   table.sort(order, function(a, b)
     if groups[a].rank ~= groups[b].rank then
       return groups[a].rank < groups[b].rank
     end
-    return groups[a].name < groups[b].name
+    if groups[a].since ~= groups[b].since then
+      return groups[a].since > groups[b].since
+    end
+    if groups[a].name ~= groups[b].name then
+      return groups[a].name < groups[b].name
+    end
+    return a < b
   end)
 
   local lines = {}
   local highlights = {} -- { line (0-indexed), col_start, col_end, hl_group }
+  local b = ensure_buf() -- first: a new buffer resets `rows`
+  local old_rows = rows
   rows = {}
   spinners = {}
 
@@ -1310,9 +1348,29 @@ local function render(sessions, touched, pr_by_path, changed, repos, extra)
     end
   end
 
-  local b = ensure_buf()
+  -- Rows move as sessions change state. The cursor stays on its row, not
+  -- its line number: otherwise a key (X!) could hit another session.
+  local cursors = {}
+  for _, win in ipairs(vim.fn.win_findbuf(b)) do
+    local pos = vim.api.nvim_win_get_cursor(win)
+    cursors[#cursors + 1] = { win = win, col = pos[2], id = row_id(old_rows[pos[1]]) }
+  end
   vim.bo[b].modifiable = true
   vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
+  if #cursors > 0 then
+    local line_of = {}
+    for l = 1, #lines do
+      local id = row_id(rows[l])
+      if id and not line_of[id] then
+        line_of[id] = l
+      end
+    end
+    for _, c in ipairs(cursors) do
+      if c.id and line_of[c.id] then
+        pcall(vim.api.nvim_win_set_cursor, c.win, { line_of[c.id], c.col })
+      end
+    end
+  end
   draw_spinners()
   vim.api.nvim_buf_clear_namespace(b, ns, 0, -1)
   for _, h in ipairs(highlights) do

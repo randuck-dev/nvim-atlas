@@ -15,8 +15,11 @@ standalone (non-Neovim) tool.
 live Claude Code sessions working in each, and the worktrees each
 session changed, with PR/CI status and pending notes. The worktree the
 session itself is in comes first (once it has changes, notes or a PR).
-Worktrees a session only touched without changing are hidden. It refreshes itself
-while open.
+Worktrees a session only touched without changing are hidden. It
+refreshes itself while open. Sessions that need you come first, then
+finished ones, then working ones, newest first within each; repos follow
+the same order, so what just finished is easy to spot. The cursor stays
+on its row when rows move.
 
 In the sidebar, the top bar shows the keys for the row under the cursor;
 `?` shows the full list at the bottom.

@@ -8,7 +8,7 @@ in the code together.
 - `[T]`: at least one test is named for this behaviour. Not marked: none found.
 - Section 13 lists where today's behaviour is wrong, limited or undocumented
   (`GAP-n`; fixed ones are removed and their numbers not reused). Sections 1-12 describe what *is*, with links to those gaps.
-- `scripts/test.sh` passes, 202 tests in 14 files (Neovim 0.11.5,
+- `scripts/test.sh` passes, 206 tests in 14 files (Neovim 0.11.5,
   tmux 3.6a, macOS).
 
 ## 1. Purpose and scope
@@ -72,10 +72,12 @@ what it changed, send notes back, start new work, clean up landed work.
 Top to bottom:
 
 1. SB-10 The user's sections, in creation order, also when empty. [T]
-2. SB-11 Repo groups: sessions not in a section, under the repo that owns their folder (main checkout name). [T] Groups with the most urgent session first (input, done, working, none), then by name.
+2. SB-11 Repo groups: sessions not in a section, under the repo that owns their folder (main checkout name). [T] Groups in the order of their first session (SB-13), then by name. [T]
 3. SB-12 **All sessions** (section 5).
 
-- SB-13 Within a group sessions sort input, done, working.
+- SB-13 Within a group or section, sessions sort input, done, working; within each, the one that entered that state last comes first. [T] So a session that just finished is at the top of the finished ones.
+- SB-17 Sections keep the user's order; a session finishing doesn't move its section.
+- SB-18 When rows move, the cursor stays on its row. [T]
 - SB-14 A session outside any repo gets its own group, `<folder> (not a repo)`, or `(folder removed)` when the folder is gone. [T]
 - SB-15 Only repos with a live session appear as repo groups. Other repos are reachable through All sessions only.
 - SB-16 With no live sessions: "(no live Claude Code sessions)".
