@@ -290,10 +290,3 @@ Confirmed **R**: reproduced by running it. **C**: read from the code only.
 | GAP-41 | Depends on toggleterm.nvim | Not used |
 | GAP-42 | `n` opens its window in the background | Also opens the view and moves you there |
 | GAP-43 | Doesn't mention `keys.toggle`, `keys.annotate` | Both work |
-
-## 14. In progress, not in this baseline
-
-Branch `worktree-shell` (`370c091`, unmerged): `t` opens a plain shell per
-worktree in the session view, and `X` closes it with the worktree. It
-branched before `1d2625d` and conflicts with main in
-`lua/atlas/peek.lua`.
